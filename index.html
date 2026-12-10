@@ -1,0 +1,220 @@
+import { useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  ChemicalProduct,
+  LanguageCode,
+  QuoteRequestDoc,
+  QuoteTrayItem,
+  SavedQuoteRef,
+} from './types';
+import { INITIAL_CHEMICALS } from './data/initialChemicals';
+import { loadSavedQuotes, saveQuoteReference } from './utils/quoteUtils';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ActivePage, TopBar } from './components/TopBar';
+import { CatalogSection } from './components/CatalogSection';
+import { ProductDetailModal } from './components/ProductDetailModal';
+import { QuoteDrawer } from './components/QuoteDrawer';
+import { LiveQuoteView } from './components/LiveQuoteView';
+import { AdminPortal } from './components/AdminPortal';
+
+export default function App() {
+  const [activePage, setActivePage] = useState<ActivePage>('catalog');
+  const [lang, setLang] = useState<LanguageCode>('en');
+
+  const [cloudProducts, setCloudProducts] = useState<ChemicalProduct[]>([]);
+  const [productsLoading, setProductsLoading] = useState(true);
+
+  const [trayItems, setTrayItems] = useState<QuoteTrayItem[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [detailProduct, setDetailProduct] = useState<ChemicalProduct | null>(null);
+
+  const [savedQuotes, setSavedQuotes] = useState<SavedQuoteRef[]>(() => loadSavedQuotes());
+  const [activeQuote, setActiveQuote] = useState<QuoteRequestDoc | null>(null);
+
+  useEffect(() => {
+    const q = query(collection(db, 'products'), orderBy('name', 'asc'), limit(100));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const loaded: ChemicalProduct[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ChemicalProduct, 'id'>),
+          isDemoSeed: false,
+        }));
+        setCloudProducts(loaded);
+        setProductsLoading(false);
+      },
+      (error) => {
+        setProductsLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'products');
+      },
+    );
+
+    return unsubscribe;
+  }, []);
+
+  const displayedProducts: ChemicalProduct[] = useMemo(() => {
+    if (cloudProducts.length > 0) return cloudProducts;
+    return INITIAL_CHEMICALS.map((item) => ({ ...item, isDemoSeed: true }));
+  }, [cloudProducts]);
+
+  const trayProductIds = useMemo(
+    () => new Set(trayItems.map((i) => i.product.id)),
+    [trayItems],
+  );
+
+  const handleNavigate = (page: ActivePage, scrollToCategories?: boolean) => {
+    setActivePage(page);
+    if (page === 'catalog' && scrollToCategories) {
+      setTimeout(() => {
+        const el = document.getElementById('chemical-catalog-section');
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleAddToTray = (product: ChemicalProduct, kg: number) => {
+    setTrayItems((prev) => {
+      const existingIdx = prev.findIndex((i) => i.product.id === product.id);
+      if (existingIdx >= 0) {
+        return prev.map((item, idx) =>
+          idx === existingIdx ? { ...item, requestedKg: kg } : item,
+        );
+      }
+      return [...prev, { product, requestedKg: kg }];
+    });
+  };
+
+  const handleQuickRequestRate = (product: ChemicalProduct, kg: number) => {
+    handleAddToTray(product, kg);
+    setDrawerOpen(true);
+  };
+
+  const handleUpdateTrayKg = (productId: string, kg: number) => {
+    setTrayItems((prev) =>
+      prev.map((item) =>
+        item.product.id === productId ? { ...item, requestedKg: kg } : item,
+      ),
+    );
+  };
+
+  const handleRemoveTrayItem = (productId: string) => {
+    setTrayItems((prev) => prev.filter((item) => item.product.id !== productId));
+  };
+
+  const handleQuoteSubmitted = (quote: QuoteRequestDoc) => {
+    const updatedHistory = saveQuoteReference({
+      id: quote.id,
+      requestCode: quote.requestCode,
+      companyAlias: quote.companyAlias,
+      createdAtIso: new Date().toISOString(),
+    });
+    setSavedQuotes(updatedHistory);
+    setActiveQuote(quote);
+    setDrawerOpen(false);
+    setActivePage('track');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  return (
+    <ErrorBoundary>
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+        <TopBar
+          activePage={activePage}
+          onNavigate={handleNavigate}
+          trayCount={trayItems.length}
+          onOpenTray={() => setDrawerOpen(true)}
+          lang={lang}
+        />
+
+        <main className="flex-1">
+          {activePage === 'catalog' && (
+            <CatalogSection
+              products={displayedProducts}
+              loading={productsLoading}
+              trayProductIds={trayProductIds}
+              onAddToTray={handleAddToTray}
+              onQuickRequestRate={handleQuickRequestRate}
+              onSelectProduct={(p) => setDetailProduct(p)}
+              onOpenTrackView={() => handleNavigate('track')}
+              lang={lang}
+              onToggleLang={setLang}
+            />
+          )}
+
+          {activePage === 'track' && (
+            <LiveQuoteView
+              activeQuote={activeQuote}
+              savedQuotes={savedQuotes}
+              onSelectQuote={setActiveQuote}
+              onBackToCatalog={() => handleNavigate('catalog')}
+              lang={lang}
+            />
+          )}
+
+          {activePage === 'admin' && (
+            <AdminPortal
+              products={displayedProducts}
+              hasCloudProducts={cloudProducts.length > 0}
+              lang={lang}
+            />
+          )}
+        </main>
+
+        <footer className="bg-white border-t border-slate-200 mt-16">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <p className="font-medium text-slate-700">
+              ChemiTrade Pro — Cosmetics · Pharmaceuticals · Detergents · Textiles · Others
+            </p>
+            <div className="flex items-center gap-6">
+              <button
+                type="button"
+                onClick={() => handleNavigate('catalog', false)}
+                className="hover:text-slate-900 cursor-pointer"
+              >
+                Catalog
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('track')}
+                className="hover:text-slate-900 cursor-pointer"
+              >
+                Track Quote
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('admin')}
+                className="hover:text-slate-900 cursor-pointer"
+              >
+                Admin Login
+              </button>
+            </div>
+          </div>
+        </footer>
+
+        <ProductDetailModal
+          key={detailProduct?.id ?? 'closed'}
+          product={detailProduct}
+          onClose={() => setDetailProduct(null)}
+          onAddToTray={handleAddToTray}
+          onQuickRequestRate={handleQuickRequestRate}
+          lang={lang}
+        />
+
+        <QuoteDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          trayItems={trayItems}
+          onUpdateKg={handleUpdateTrayKg}
+          onRemoveItem={handleRemoveTrayItem}
+          onClearTray={() => setTrayItems([])}
+          onQuoteSubmitted={handleQuoteSubmitted}
+          lang={lang}
+        />
+      </div>
+    </ErrorBoundary>
+  );
+}
